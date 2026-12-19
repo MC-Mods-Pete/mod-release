@@ -1,0 +1,53 @@
+# Adds a new Minecraft version to releases that are already published (Modrinth and CurseForge),
+# e.g. 26.4.1 to the newest 26.4 releases of every mod. Only where the jar's own range allows it,
+# already set versions (also by hand) are skipped. See scripts/add-game-version.py.
+# Started by "mc-release --add-game-version 26.4.1 [--base 26.4] [Mod ...]" or by hand:
+# Actions → Add game version → Run workflow (first with dry run).
+name: Add game version
+
+on:
+  workflow_dispatch:
+    inputs:
+      game_version:
+        description: New Minecraft release, e.g. 26.4.1
+        required: true
+      base:
+        description: 'Optional: only releases that list this version (default: game_version without its last part, 26.4.1 -> 26.4)'
+        required: false
+        default: ''
+      mods:
+        description: 'Optional: mods as in mods.yml, separated by spaces (default: all)'
+        required: false
+        default: ''
+      dry_run:
+        description: Only show what would change
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Add game version
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
+          GV: ${{ inputs.game_version }}
+          BASE: ${{ inputs.base }}
+          MODS: ${{ inputs.mods }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          yq -o json '.' mods.yml > "$RUNNER_TEMP/mods.json"
+          args=("$RUNNER_TEMP/mods.json" "$GV")
+          [ -n "$BASE" ] && args+=(--base "$BASE")
+          for m in $MODS; do args+=(--mod "$m"); done
+          [ "$DRY" = "true" ] || args+=(--apply)
+          python3 scripts/add-game-version.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
