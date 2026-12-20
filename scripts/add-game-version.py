@@ -17,8 +17,10 @@ Each site is checked on its own, so a version that was already added by hand is 
 
 Modrinth: PATCH /v2/version/{id} with the old game versions plus the new one.
 CurseForge: the file is found through the release tag v<version> (link in the tag message, written
-by publish.yml). Its current game versions come from api.cfwidget.com, the complete list plus the
-new version goes to POST /api/projects/{id}/update-file as gameVersionNames. Releases without a tag
+by publish.yml). Its current game versions come from api.cfwidget.com; the complete list plus the
+new version is turned into game version IDs (GET /api/game/versions and /api/game/version-types)
+and goes to POST /api/projects/{id}/update-file as gameVersions (the list replaces the file's list,
+so nothing is sent if a name cannot be matched). Releases without a tag
 (published by hand) or not yet visible on cfwidget are reported, CurseForge is then done by hand.
 
 Environment: MODRINTH_TOKEN and CURSEFORGE_TOKEN (only with --apply), GH_TOKEN (optional, for reading
@@ -31,6 +33,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -134,7 +137,47 @@ def do_modrinth(v, new, apply):
     return True
 
 
-def do_curseforge(cfg, v, new, apply, cfwidget):
+_CF_IDS = None
+
+
+def cf_version_ids(tok):
+    """{lower name: [(id, type slug), ...]} of all CurseForge game versions for Minecraft."""
+    global _CF_IDS
+    if _CF_IDS is None:
+        h = {"X-Api-Token": tok}
+        types = {t["id"]: (t.get("slug") or "").lower() for t in request(f"{CF_UPLOAD}/game/version-types", headers=h)}
+        ids = {}
+        for g in request(f"{CF_UPLOAD}/game/versions", headers=h):
+            ids.setdefault(str(g["name"]).strip().lower(), []).append((g["id"], types.get(g.get("gameVersionTypeID"), "")))
+        _CF_IDS = ids
+    return _CF_IDS
+
+
+def cf_resolve(names, tok):
+    """Game version IDs for the names, or (None, problem)."""
+    ids, out = cf_version_ids(tok), []
+    for name in names:
+        cands = ids.get(name.strip().lower(), [])
+        if len(cands) > 1:
+            n = name.strip().lower()
+            if re.match(r"^\d+\.\d+", n):
+                want = lambda slug: slug.startswith("minecraft")
+            elif n in ("fabric", "forge", "neoforge", "quilt", "rift", "liteloader"):
+                want = lambda slug: "modloader" in slug or "loader" in slug
+            elif n in ("client", "server"):
+                want = lambda slug: "environment" in slug
+            elif n.startswith("java"):
+                want = lambda slug: slug.startswith("java")
+            else:
+                want = lambda slug: False
+            cands = [c for c in cands if want(c[1])] or cands
+        if len(cands) != 1:
+            return None, f"game version {name!r} {'unknown' if not cands else 'ambiguous ' + str(cands)}"
+        out.append(cands[0][0])
+    return out, ""
+
+
+def do_curseforge(cfg, v, new, apply, cfwidget, cf_error=""):
     cf_id = str(cfg.get("curseforge") or "")
     if not cf_id:
         print("    CurseForge: - no curseforge id in mods.yml")
@@ -147,7 +190,7 @@ def do_curseforge(cfg, v, new, apply, cfwidget):
         return True
     file_id = int(m.group(1))
     if cfwidget is None:
-        print("    CurseForge: ! api.cfwidget.com not readable, add it by hand or try again later")
+        print(f"    CurseForge: ! api.cfwidget.com not readable ({cf_error}), add {new} by hand or try again later")
         return True
     f = next((x for x in cfwidget.get("files", []) if int(x.get("id", 0)) == file_id), None)
     if not f:
@@ -160,14 +203,23 @@ def do_curseforge(cfg, v, new, apply, cfwidget):
     if not names:
         print(f"    CurseForge: ! no game versions known for file {file_id}, add it by hand")
         return True
-    if not apply:
-        print(f"    CurseForge: ~ would add {new} to file {file_id} (now: {', '.join(names)})")
-        return True
     tok = os.environ.get("CURSEFORGE_TOKEN", "")
-    if not tok:
-        print("    CurseForge: ! CURSEFORGE_TOKEN missing")
+    gv, problem = None, "CURSEFORGE_TOKEN missing"
+    if tok:
+        try:
+            gv, problem = cf_resolve(names + [new], tok)
+        except urllib.error.HTTPError as e:
+            problem = f"game version list: HTTP {e.code} {e.read().decode(errors='replace')[:200]}"
+        except Exception as e:
+            problem = f"game version list: {e}"
+    if not apply:
+        extra = f" -> IDs {gv}" if gv else f" (! {problem})"
+        print(f"    CurseForge: ~ would set file {file_id} to: {', '.join(names + [new])}{extra}")
+        return True
+    if not gv:
+        print(f"    CurseForge: ! {problem}, nothing sent - add {new} by hand")
         return False
-    body, ctype = multipart({"metadata": json.dumps({"fileID": file_id, "gameVersionNames": names + [new]})})
+    body, ctype = multipart({"metadata": json.dumps({"fileID": file_id, "gameVersions": gv})})
     try:
         request(f"{CF_UPLOAD}/projects/{cf_id}/update-file", method="POST", data=body,
                 headers={"X-Api-Token": tok, "Content-Type": ctype})
@@ -231,12 +283,20 @@ def main(argv):
             print(f"== {mod}: no release lists {base}")
             continue
         print(f"== {mod}")
-        cfwidget = None
+        cfwidget, cf_error = None, ""
         if cfg.get("curseforge"):
-            try:
-                cfwidget = request(f"{CFWIDGET}/{cfg['curseforge']}")
-            except Exception:
+            for attempt in (1, 2, 3):
+                try:
+                    cfwidget = request(f"{CFWIDGET}/{cfg['curseforge']}")
+                    if isinstance(cfwidget, dict) and cfwidget.get("files"):
+                        break
+                    cf_error = f"no file list ({str(cfwidget)[:120]})"
+                except urllib.error.HTTPError as e:
+                    cf_error = f"HTTP {e.code} {e.reason}"
+                except Exception as e:
+                    cf_error = str(e)
                 cfwidget = None
+                time.sleep(10 * attempt)
         for v in picks:
             print(f"  {v['version_number']} ({', '.join(v.get('loaders') or [])}; now {', '.join(v.get('game_versions') or [])})")
             primary = next((f for f in v.get("files", []) if f.get("primary")), (v.get("files") or [None])[0])
@@ -255,7 +315,7 @@ def main(argv):
                 continue
             print(f"    {why}: allows {new}")
             failed += not do_modrinth(v, new, apply)
-            failed += not do_curseforge(cfg, v, new, apply, cfwidget)
+            failed += not do_curseforge(cfg, v, new, apply, cfwidget, cf_error)
         print()
     if failed:
         print(f"{failed} change(s) failed")
