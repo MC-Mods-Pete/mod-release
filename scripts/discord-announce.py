@@ -115,8 +115,11 @@ def embed_for(mod, items):
     except Exception as e:  # the message still works without it
         print(f"! Modrinth project not readable: {e}")
     name = proj.get("title") or mod
-    mr_project = f"https://modrinth.com/mod/{proj.get('slug') or first['modrinth_id']}"
+    # links only to platforms that have files of this version (e.g. no Modrinth while its project is in review)
+    has_mr = any(i.get("modrinth_url") for i in items)
+    mr_project = f"https://modrinth.com/mod/{proj.get('slug') or first['modrinth_id']}" if has_mr else ""
     cf_project = next((i["curseforge_url"].split("/files/")[0] for i in items if i.get("curseforge_url")), "")
+    platforms = " and ".join(p for p, ok in (("CurseForge", cf_project), ("Modrinth", mr_project)) if ok)
 
     # one line per file. Discord: 4096 characters per embed text, 6000 for the whole message.
     # Many files (e.g. 21) do not fit next to the changelog: then the list gets its own embed below.
@@ -140,19 +143,20 @@ def embed_for(mod, items):
     links = []
     if cf_project:
         links.append(f"[CurseForge]({cf_project})")
-    links.append(f"[Modrinth]({mr_project})")
+    if mr_project:
+        links.append(f"[Modrinth]({mr_project})")
     links.append(f"[Source Code](https://github.com/{first['repo']})")
     fields.append({"name": "Links", "value": " | ".join(links), "inline": False})
 
     files = "file" if len(items) == 1 else "files"
     embed = {
         "title": cut(f"New {name} {first['type'].upper()}: {short}", 256),
-        "url": mr_project,
+        "url": mr_project or cf_project or f"https://github.com/{first['repo']}",
         # blank line before the separator, otherwise Markdown appends it to the last list item
         "description": f"{changelog}\n\n{info_text}" + ("" if separate else f"\n\n{files_text}"),
         "color": COLORS.get(first["type"], COLORS["release"]),
         "fields": fields,
-        "footer": {"text": f"{len(items)} {files} · CurseForge and Modrinth"},
+        "footer": {"text": f"{len(items)} {files} · {platforms or 'GitHub'}"},
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     if proj.get("icon_url"):

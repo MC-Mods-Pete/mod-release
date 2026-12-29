@@ -22,6 +22,15 @@ on:
         description: 'Optional. Discord text as JSON {"Mod x.y.z": "Markdown"} (mc-release: section of changelog.txt in the mod root)'
         required: false
         default: ''
+      only:
+        description: 'Platforms: both, or only curseforge / modrinth (e.g. Modrinth project still in review)'
+        type: choice
+        options: [both, curseforge, modrinth]
+        default: both
+      announce:
+        description: Post the Discord message
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -36,7 +45,8 @@ jobs:
         env:
           TARGETS: ${{ inputs.targets }}
         run: |
-          json=$(printf '%s\n' $TARGETS | jq -R 'split("@") | {mod: .[0], branch: .[1]}' | jq -sc '{include: .}')
+          # Mod@Branch, or Mod@Branch@Ref to build a given ref (e.g. the release tag when adding a platform later)
+          json=$(printf '%s\n' $TARGETS | jq -R 'split("@") | {mod: .[0], branch: .[1], ref: (.[2] // .[1])}' | jq -sc '{include: .}')
           echo "matrix=$json" >> "$GITHUB_OUTPUT"
 
   publish:
@@ -73,7 +83,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: ${{ steps.cfg.outputs.repo }}
-          ref: ${{ matrix.branch }}
+          ref: ${{ matrix.ref }}
           path: mod
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PAT || github.token }}
@@ -81,6 +91,8 @@ jobs:
       - name: Check version
         id: meta
         working-directory: mod
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           prop() { sed -nE "s/^\s*$1\s*=\s*(.*\S)\s*$/\1/p" gradle.properties | head -1; }
           version=$(prop mod_version)
@@ -92,8 +104,17 @@ jobs:
           loader=${BASH_REMATCH[1],,}
           mc=$(prop minecraft_version); mc=${mc:-${BASH_REMATCH[2]}}
           tag="v$version"
+          tag_exists=false
           if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-            echo "::error::tag $tag already exists, this version was already published"; exit 1
+            # both platforms: the version was already published. One platform only (adding the other one later):
+            # fine if the tag is on the commit that is being built, otherwise stop.
+            if [ "$ONLY" = both ]; then
+              echo "::error::tag $tag already exists, this version was already published"; exit 1
+            fi
+            if [ "$(git rev-parse "$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
+              echo "::error::tag $tag exists on another commit than the one being built"; exit 1
+            fi
+            tag_exists=true
           fi
           java='${{ steps.cfg.outputs.java }}'
           if [ -z "$java" ]; then
@@ -116,6 +137,7 @@ jobs:
           deps=$(LOADER=$loader yq -r '(.[strenv(MOD)].branches[strenv(BRANCH)].dependencies // .[strenv(MOD)].dependencies[strenv(LOADER)] // []) | .[]' ../release/mods.yml)
           {
             echo "version=$version"; echo "title=$title"; echo "loader=$loader"; echo "mc=$mc"; echo "tag=$tag"
+            echo "tag_exists=$tag_exists"
             echo "java=$java"; echo "build_java=$build_java"
             echo "gv_config=$gv"     # game_versions from mods.yml, empty = take them from the jar
             echo "dependencies<<EOF_DEP"; [ -z "$deps" ] || echo "$deps"; echo "EOF_DEP"
@@ -196,10 +218,11 @@ jobs:
         if: ${{ !inputs.dry_run && steps.meta.outputs.dependencies == '' }}
         uses: Kir-Antipov/mc-publish@v3.3
         with:
-          modrinth-id: ${{ steps.cfg.outputs.modrinth }}
-          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
-          curseforge-id: ${{ steps.cfg.outputs.curseforge }}
-          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+          # a platform without id and token is skipped by mc-publish (inputs.only)
+          modrinth-id: ${{ inputs.only != 'curseforge' && steps.cfg.outputs.modrinth || '' }}
+          modrinth-token: ${{ inputs.only != 'curseforge' && secrets.MODRINTH_TOKEN || '' }}
+          curseforge-id: ${{ inputs.only != 'modrinth' && steps.cfg.outputs.curseforge || '' }}
+          curseforge-token: ${{ inputs.only != 'modrinth' && secrets.CURSEFORGE_TOKEN || '' }}
           files: ${{ env.JAR }}
           name: ${{ steps.meta.outputs.title }}
           version: ${{ steps.meta.outputs.version }}
@@ -214,10 +237,11 @@ jobs:
         if: ${{ !inputs.dry_run && steps.meta.outputs.dependencies != '' }}
         uses: Kir-Antipov/mc-publish@v3.3
         with:
-          modrinth-id: ${{ steps.cfg.outputs.modrinth }}
-          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
-          curseforge-id: ${{ steps.cfg.outputs.curseforge }}
-          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+          # a platform without id and token is skipped by mc-publish (inputs.only)
+          modrinth-id: ${{ inputs.only != 'curseforge' && steps.cfg.outputs.modrinth || '' }}
+          modrinth-token: ${{ inputs.only != 'curseforge' && secrets.MODRINTH_TOKEN || '' }}
+          curseforge-id: ${{ inputs.only != 'modrinth' && steps.cfg.outputs.curseforge || '' }}
+          curseforge-token: ${{ inputs.only != 'modrinth' && secrets.CURSEFORGE_TOKEN || '' }}
           files: ${{ env.JAR }}
           name: ${{ steps.meta.outputs.title }}
           version: ${{ steps.meta.outputs.version }}
@@ -229,7 +253,7 @@ jobs:
           dependencies: ${{ steps.meta.outputs.dependencies }}
 
       - name: Create tag
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && steps.meta.outputs.tag_exists != 'true' }}
         working-directory: mod
         env:
           TAG: ${{ steps.meta.outputs.tag }}
@@ -277,7 +301,7 @@ jobs:
   # publishes the missing targets of a failed run posts the complete message.
   announce:
     needs: publish
-    if: ${{ !inputs.dry_run && needs.publish.result == 'success' }}
+    if: ${{ !inputs.dry_run && inputs.announce && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     environment: release
     continue-on-error: true

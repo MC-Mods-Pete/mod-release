@@ -115,3 +115,8 @@ ZombifiedPlayerAccessories:
       - "fabric-api(required)"
       - "zombified-player(required)"
       - "accessories(required)"
+
+SamuraiArmorWeapons:
+  repo: MC-Mods-Pete/SamuraiArmorWeapons
+  modrinth: FHSNaGW6          # Samurai Armor and Weapons (in review on Modrinth)
+  curseforge: 1901420
