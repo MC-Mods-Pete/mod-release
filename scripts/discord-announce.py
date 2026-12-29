@@ -30,6 +30,20 @@ def vkey(v):
     return [int(x) if x.isdigit() else x for x in re.split(r"[.\-]", v)]
 
 
+_cfwidget = {}
+
+
+def cfwidget(cf_id):
+    """CurseForge project data from api.cfwidget.com (public, no key), {} if not readable."""
+    if cf_id and cf_id not in _cfwidget:
+        try:
+            _cfwidget[cf_id] = get_json(f"https://api.cfwidget.com/{cf_id}")
+        except Exception as e:
+            print(f"! CurseForge project not readable: {e}")
+            _cfwidget[cf_id] = {}
+    return _cfwidget.get(cf_id, {}) if cf_id else {}
+
+
 def total_downloads(proj, cf_id):
     """(label, number): Modrinth + CurseForge downloads, CurseForge via api.cfwidget.com (public, no key).
     If only one side is readable, the label says which. None if nothing is readable."""
@@ -38,8 +52,7 @@ def total_downloads(proj, cf_id):
         total += proj["downloads"]; sources.append("Modrinth")
     if cf_id:
         try:
-            cf = get_json(f"https://api.cfwidget.com/{cf_id}")
-            total += int(cf["downloads"]["total"]); sources.append("CurseForge")
+            total += int(cfwidget(cf_id)["downloads"]["total"]); sources.append("CurseForge")
         except Exception as e:
             print(f"! CurseForge downloads not readable: {e}")
     if not sources:
@@ -114,7 +127,10 @@ def embed_for(mod, items):
         proj = get_json(f"https://api.modrinth.com/v2/project/{first['modrinth_id']}")
     except Exception as e:  # the message still works without it
         print(f"! Modrinth project not readable: {e}")
-    name = proj.get("title") or mod
+    # Modrinth project not public yet (in review): title and icon from CurseForge
+    cf_info = {} if proj.get("title") and proj.get("icon_url") else cfwidget(first.get("curseforge_id"))
+    name = proj.get("title") or cf_info.get("title") or mod
+    icon = proj.get("icon_url") or cf_info.get("thumbnail")
     # links only to platforms that have files of this version (e.g. no Modrinth while its project is in review)
     has_mr = any(i.get("modrinth_url") for i in items)
     mr_project = f"https://modrinth.com/mod/{proj.get('slug') or first['modrinth_id']}" if has_mr else ""
@@ -159,8 +175,8 @@ def embed_for(mod, items):
         "footer": {"text": f"{len(items)} {files} · {platforms or 'GitHub'}"},
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    if proj.get("icon_url"):
-        embed["thumbnail"] = {"url": proj["icon_url"]}
+    if icon:
+        embed["thumbnail"] = {"url": icon}
     if not separate:
         return [embed]
     footer = embed.pop("footer"); stamp = embed.pop("timestamp")
