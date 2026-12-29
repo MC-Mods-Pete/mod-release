@@ -120,3 +120,8 @@ SamuraiArmorWeapons:
   repo: MC-Mods-Pete/SamuraiArmorWeapons
   modrinth: FHSNaGW6          # Samurai Armor and Weapons (in review on Modrinth)
   curseforge: 1901420
+
+IZombie:
+  repo: MC-Mods-Pete/IZombie
+  modrinth: IVEZIrDt          # I, Zombie (in review on Modrinth, unlisted)
+  curseforge: 1901486         # unlisted
