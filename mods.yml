@@ -85,6 +85,11 @@ MutantsZombies:
       - "fabric-api(required)"
       - "cloth-config(required)"
       - "modmenu(optional)"
+  branches:
+    1.12.2-Forge:
+      game_versions: ["1.12.2"]   # 1.12.2 jars only have mcmod.info, no range the workflow can read
+      dependencies:
+        - "advanced-wall-climber-api(required){modrinth:UtjdGsKV}{curseforge:1425144}"
 
 ZombifiedPlayer:
   repo: MC-Mods-Pete/ZombifiedPlayer
